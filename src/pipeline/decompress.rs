@@ -290,8 +290,24 @@ impl ParallelDecompressor {
         self.base_match_id + self.matches.len() as u64
     }
 
+    fn ready_to_consume_final_eos_byte(&self) -> bool {
+        self.out_chunks.is_empty()
+            && self.in_flight == 0
+            && self
+                .match_at(self.head_id)
+                .is_some_and(|m| m.kind == MagicKind::Eos)
+    }
+
     fn can_feed_more(&self) -> bool {
-        if self.paused_at_eos || self.eos_confirmed {
+        if self.eos_confirmed {
+            return false;
+        }
+        if self.paused_at_eos {
+            if self.ready_to_consume_final_eos_byte() {
+                if let Some(eos_end_abs) = self.next_unrejected_eos_end_abs_byte() {
+                    return self.base_byte_offset + self.in_buf.len() < eos_end_abs;
+                }
+            }
             return false;
         }
         if self.out_buffered_bytes + self.in_flight * 900_000 >= self.max_out_buffered_bytes {
@@ -362,10 +378,7 @@ impl ParallelDecompressor {
                     }
                     continue;
                 }
-                if self
-                    .match_at(self.head_id)
-                    .is_some_and(|m| m.kind == MagicKind::Eos)
-                {
+                if in_consumed < input.len() && self.can_feed_more() {
                     continue;
                 }
                 return (in_consumed, out_written, StreamStatus::Ok);
@@ -471,7 +484,12 @@ impl ParallelDecompressor {
         let cur_abs_len_before = self.base_byte_offset + prev_in_len;
         let mut max_take = (input.len() - *in_consumed).min(STREAM_CHUNK_FEED_LIMIT);
         if let Some(eos_end_abs) = self.next_unrejected_eos_end_abs_byte() {
-            max_take = max_take.min(eos_end_abs.saturating_sub(cur_abs_len_before));
+            let target_end_abs = if self.ready_to_consume_final_eos_byte() {
+                eos_end_abs
+            } else {
+                eos_end_abs.saturating_sub(1)
+            };
+            max_take = max_take.min(target_end_abs.saturating_sub(cur_abs_len_before));
         }
         if max_take == 0 {
             self.check_existing_eos_ready();
@@ -505,14 +523,19 @@ impl ParallelDecompressor {
 
             if m.kind == MagicKind::Eos {
                 let eos_end_abs_byte = (abs_bit + 80).div_ceil(8);
+                let target_end_abs = if self.ready_to_consume_final_eos_byte() {
+                    eos_end_abs_byte
+                } else {
+                    eos_end_abs_byte.saturating_sub(1)
+                };
                 let cur_abs_len = self.base_byte_offset + self.in_buf.len();
-                if eos_end_abs_byte <= cur_abs_len {
-                    let eos_end_local = eos_end_abs_byte - self.base_byte_offset;
-                    if eos_end_local >= prev_in_len {
-                        let excess = self.in_buf.len() - eos_end_local;
-                        self.in_buf.truncate(eos_end_local);
+                if target_end_abs <= cur_abs_len {
+                    let target_local = target_end_abs - self.base_byte_offset;
+                    if target_local >= prev_in_len {
+                        let excess = self.in_buf.len() - target_local;
+                        self.in_buf.truncate(target_local);
                         *in_consumed -= excess;
-                        self.scanned_abs_byte = eos_end_abs_byte;
+                        self.scanned_abs_byte = target_end_abs;
                         self.paused_at_eos = true;
                         break;
                     }
@@ -560,9 +583,12 @@ impl ParallelDecompressor {
     }
 
     fn check_existing_eos_ready(&mut self) -> bool {
+        if self.ready_to_consume_final_eos_byte() {
+            return false;
+        }
         let cur_abs_len = self.base_byte_offset + self.in_buf.len();
         if let Some(eos_end_abs_byte) = self.next_unrejected_eos_end_abs_byte() {
-            if eos_end_abs_byte <= cur_abs_len {
+            if eos_end_abs_byte.saturating_sub(1) <= cur_abs_len {
                 self.paused_at_eos = true;
                 return true;
             }

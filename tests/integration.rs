@@ -775,6 +775,7 @@ fn test_streaming_memory_bounded_50mb() {
     let mut peak_decomp_in = 0usize;
     let mut peak_decomp_out = 0usize;
     let mut peak_decomp_matches = 0usize;
+    let mut decomp_done = false;
 
     let fnv_mix = |h: &mut u64, bytes: &[u8]| {
         for &b in bytes {
@@ -808,6 +809,7 @@ fn test_streaming_memory_bounded_50mb() {
                 panic!("stalled feeding decompressor");
             }
             if status == StreamStatus::StreamEnd {
+                decomp_done = true;
                 break;
             }
         }
@@ -859,15 +861,17 @@ fn test_streaming_memory_bounded_50mb() {
         }
     }
 
-    loop {
-        let (_, w, status) = decomp.process(&[], &mut decomp_out_scratch);
-        fnv_mix(&mut observed_hash, &decomp_out_scratch[..w]);
-        total_decomp_out += w;
-        if status == StreamStatus::StreamEnd {
-            break;
+    if !decomp_done {
+        loop {
+            let (_, w, status) = decomp.process(&[], &mut decomp_out_scratch);
+            fnv_mix(&mut observed_hash, &decomp_out_scratch[..w]);
+            total_decomp_out += w;
+            if status == StreamStatus::StreamEnd {
+                break;
+            }
+            assert_eq!(status, StreamStatus::Ok);
+            assert!(w > 0, "stalled draining final decompressed output");
         }
-        assert_eq!(status, StreamStatus::Ok);
-        assert!(w > 0, "stalled draining final decompressed output");
     }
 
     assert_eq!(total_decomp_out, total_raw);
@@ -876,4 +880,49 @@ fn test_streaming_memory_bounded_50mb() {
     assert!(peak_decomp_in <= (2 * threads + 4) * 1024 * 1024);
     assert!(peak_decomp_out <= (2 * threads + 2) * 900_000);
     assert!(peak_decomp_matches <= 2 * threads + 32);
+}
+
+#[test]
+fn test_cpython_bz2_decompressor_avail_in_invariant() {
+    // Reproduces CPython Modules/_bz2module.c BZ2Decompressor.decompress() behavior:
+    // if BZ2_bzDecompress returns BZ_OK with avail_in == 0, CPython stops and sets eof=False.
+    let mut raw = Vec::with_capacity(3_300_000);
+    for _ in 0..100_000 {
+        raw.extend_from_slice(b"parabz2 python3 LD_PRELOAD check\n");
+    }
+    let comp = ffi_compress(&raw, 9);
+
+    let mut strm = zeroed_stream();
+    assert_eq!(
+        unsafe { bz2::BZ2_bzDecompressInit(&mut strm, 0, 0) },
+        bz2::BZ_OK
+    );
+
+    let mut out_chunk = vec![0u8; 32 * 1024];
+    let mut out_all = Vec::with_capacity(raw.len());
+    strm.next_in = comp.as_ptr() as *mut c_char;
+    strm.avail_in = comp.len() as c_uint;
+
+    loop {
+        strm.next_out = out_chunk.as_mut_ptr() as *mut c_char;
+        strm.avail_out = out_chunk.len() as c_uint;
+        let rc = unsafe { bz2::BZ2_bzDecompress(&mut strm) };
+        let wrote = out_chunk.len() - strm.avail_out as usize;
+        out_all.extend_from_slice(&out_chunk[..wrote]);
+        if rc == bz2::BZ_STREAM_END {
+            assert_eq!(strm.avail_in, 0);
+            break;
+        }
+        assert_eq!(rc, bz2::BZ_OK);
+        assert!(
+            strm.avail_in > 0,
+            "BZ2_bzDecompress consumed all input before BZ_STREAM_END (breaks CPython _bz2)"
+        );
+    }
+
+    assert_eq!(
+        unsafe { bz2::BZ2_bzDecompressEnd(&mut strm) },
+        bz2::BZ_OK
+    );
+    assert_eq!(out_all, raw);
 }
