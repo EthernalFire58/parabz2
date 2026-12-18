@@ -54,9 +54,11 @@ jobs:
 
       - name: Run C ABI verification
         run: |
+          ln -sf libbz2.so target/release/libbz2.so.1.0
           gcc -O2 -Wall -Wextra -I tests tests/abi_check.c -L target/release -lbz2 -Wl,-rpath,'$ORIGIN/target/release' -o abi_check
-          ./abi_check
-          rm -f abi_check
+          ./abi_check | tee abi_check.out
+          grep -q "(parabz2)" abi_check.out
+          rm -f abi_check abi_check.out
 
       - name: Package Linux release archive
         run: |

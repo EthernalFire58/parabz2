@@ -1,5 +1,9 @@
 # `parabz2`
 
+[![CI](https://github.com/EthernalFire58/parabz2/actions/workflows/ci.yml/badge.svg)](https://github.com/EthernalFire58/parabz2/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/EthernalFire58/parabz2)](https://github.com/EthernalFire58/parabz2/releases)
+[![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue.svg)](LICENSE)
+
 **Drop-in multi-threaded `libbz2` replacement — speed up `tar`, Python `bz2`, and legacy C/C++ applications by 10.4x on compression and 10.0x on decompression with zero code changes.** Built in Rust (`cdylib` + `rlib`), `parabz2` exports all 24 standard `BZ2_*` C ABI symbols while parallelizing independent blocks with strictly bounded streaming memory.
 
 ## Download / Prebuilt Binaries
@@ -27,17 +31,17 @@ Prebuilt shared libraries and headers are published on **GitHub Releases (`v0.1.
   Output Stream ◄─────── [ seq_id Ordered Drain + Exact EOS Byte Stop (Concatenated Streams) ]
 ```
 
-- **Standard Single-Block Framing & `u64` Bit-Stitching ([src/codec/](file:///c:/Users/Ahmet/Downloads/libbz2/src/codec/mod.rs))**:
+- **Standard Single-Block Framing & `u64` Bit-Stitching ([src/codec/](src/codec/mod.rs))**:
   - Splits compression inputs into chunks of at most `((100_000 * level) - 20) * 4 / 5` bytes (`719,984` B at level 9), mathematically guaranteeing one standard bzip2 block per chunk even under worst-case RLE1 5/4 expansion.
   - `BitStitcher` concatenates bit-unaligned blocks in deterministic `seq_id` order using `u64` word-at-a-time shifting, rotating `combinedCRC = combinedCRC.rotate_left(1) ^ blockCRC`.
-- **4-Byte-Stride 16-bit Bitset Scanner & False-Positive Recovery ([src/codec/scanner.rs](file:///c:/Users/Ahmet/Downloads/libbz2/src/codec/scanner.rs))**:
+- **4-Byte-Stride 16-bit Bitset Scanner & False-Positive Recovery ([src/codec/scanner.rs](src/codec/scanner.rs))**:
   - Scans all 8 bit alignments simultaneously with an 8 KiB L1-resident bitset (~24 ms for 38.6 MB compressed / 100 MiB raw).
   - Validates each candidate block span independently; discards false-positive magic sequences inside compressed Huffman payloads by merging spans and retrying, or falls back to `SysDecompressor` on corrupt/truncated streams for canonical `libbz2` error codes.
   - Stops at the exact EOS byte boundary so concatenated multi-stream `.bz2` inputs leave trailing streams untouched.
-- **Bounded Streaming Memory & Zero-Churn Recycling ([src/pipeline/](file:///c:/Users/Ahmet/Downloads/libbz2/src/pipeline/mod.rs), [src/ffi/sys_codec.rs](file:///c:/Users/Ahmet/Downloads/libbz2/src/ffi/sys_codec.rs))**:
+- **Bounded Streaming Memory & Zero-Churn Recycling ([src/pipeline/](src/pipeline/mod.rs), [src/ffi/sys_codec.rs](src/ffi/sys_codec.rs))**:
   - `ParallelDecompressor` uses a `VecDeque` match window with `2 * threads` backpressure and immediate prefix trimming, keeping RAM strictly `O(threads * block_size)` even across multi-gigabyte streams.
   - Thread-local `bzalloc`/`bzfree` slab caching (`ThreadSlab`) + bounded worker buffer recyclers + `spare_capacity_mut` writes eliminate cross-thread `VirtualAlloc`/`VirtualFree` TLB shootdowns and redundant zero-fills.
-- **Strict FFI Safety ([src/ffi/](file:///c:/Users/Ahmet/Downloads/libbz2/src/ffi/mod.rs))**:
+- **Strict FFI Safety ([src/ffi/](src/ffi/mod.rs))**:
   - `src/codec/` and `src/pipeline/` enforce `#![forbid(unsafe_code)]`; all `unsafe` code is isolated in `src/ffi/` with documented `// SAFETY:` invariants.
   - Every `extern "C"` entry point is wrapped in `std::panic::catch_unwind` and supports custom `bzalloc`/`bzfree`/`opaque` and 64-bit `total_in`/`total_out`.
 
@@ -55,6 +59,8 @@ Measured on an idle plugged-in **13th Gen Intel(R) Core(TM) i7-13650HX (14 physi
 | `parabz2` (`PARABZ2_THREADS=1`) | Decompress | 2.736 | 36.54 | 0.93x | 104,857,600 B |
 | `parabz2` (`PARABZ2_THREADS=14`, default) | Decompress | **0.255** | **392.37** | **10.01x** | 104,857,600 B |
 | `parabz2` (`PARABZ2_THREADS=20`) | Decompress | 0.267 | 374.40 | 9.55x | 104,857,600 B |
+
+*Speedup scales linearly with available CPU cores (~2–3x on 2-physical / 4-vCPU CI VMs; ~10x on a 14-core CPU).*
 
 ## Usage
 
@@ -109,6 +115,7 @@ python scripts/bench.py
   ```
 - **Linux C ABI & `LD_PRELOAD` Check**:
   ```sh
+  ln -sf libbz2.so target/release/libbz2.so.1.0
   cc -O2 -Wall -Wextra -I tests tests/abi_check.c -L target/release -lbz2 -Wl,-rpath,'$ORIGIN/target/release' -o abi_check
   ./abi_check
   ./scripts/bench.sh
