@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Ubuntu (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install C / bzip2 verification tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential binutils bzip2 python3 tar
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Release Tests
+        run: cargo test --release
+
+      - name: Release Build
+        run: cargo build --release
+
+      - name: Verify ELF SONAME
+        run: |
+          readelf -d target/release/libbz2.so | grep "SONAME" | grep "libbz2.so.1.0"
+
+      - name: Verify 24 BZ2_* Symbols (nm -D)
+        run: |
+          count=$(nm -D target/release/libbz2.so | grep -c " T BZ2_")
+          echo "Exported BZ2_* count: $count"
+          test "$count" -eq 24
+
+      - name: Compile and Run C ABI Check (gcc)
+        run: |
+          gcc -O2 -Wall -Wextra -I tests tests/abi_check.c -L target/release -lbz2 -Wl,-rpath,'$ORIGIN/target/release' -o abi_check
+          ./abi_check
+          rm -f abi_check
+
+      - name: Real-World Drop-in Verification & 20 MiB Benchmark (LD_PRELOAD)
+        env:
+          PARABZ2_BENCH_SIZE_MB: "20"
+        run: bash scripts/bench.sh
+
+  windows:
+    name: Windows (MSVC x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Release Tests
+        run: cargo test --release
+
+      - name: Release Build
+        run: cargo build --release
+
+      - name: Verify 24 DLL Exports (dumpbin)
+        shell: cmd
+        run: |
+          dumpbin /EXPORTS target\release\bz2.dll
+          powershell -NoProfile -Command "$out = dumpbin /EXPORTS target\release\bz2.dll | Out-String; $cnt = ([regex]::Matches($out, 'BZ2_bz[A-Za-z0-9_]+ =')).Count; Write-Host \"Exported BZ2_* count: $cnt\"; if ($cnt -ne 24) { exit 1 }"
+
+      - name: Compile and Run C ABI Check (MSVC /MD)
+        shell: cmd
+        run: |
+          cl.exe /nologo /MD /W3 /I tests tests\abi_check.c /Fe:abi_check.exe /link target\release\bz2.dll.lib
+          set PATH=%CD%\target\release;%PATH%
+          abi_check.exe
+          del /q abi_check.exe abi_check.obj vc140.pdb 2>nul
+
+      - name: 20 MiB Benchmark & SHA-256 Cross-Verification
+        run: python scripts/bench.py --size-mb 20

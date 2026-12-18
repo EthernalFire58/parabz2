@@ -1,0 +1,22 @@
+[package]
+name = "parabz2"
+version = "0.1.0"
+edition = "2021"
+description = "100% C ABI-compatible, multi-threaded, block-parallel drop-in replacement for libbz2"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "bz2"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+libbz2-rs-sys = { version = "0.2.8", default-features = false, features = ["rust-allocator"] }
+libc = "0.2"
+crossbeam-channel = "0.5"
+num_cpus = "1.17"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"

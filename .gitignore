@@ -1,0 +1,12 @@
+/target
+*.exe
+*.obj
+*.pdb
+*.so
+*.so.*
+*.dll
+*.lib
+*.tmp
+*.bz2
+parabz2_abi_test*
+bench_corpus*
