@@ -551,8 +551,7 @@ impl ParallelDecompressor {
             self.end_id
         };
         let start_idx = start_id.saturating_sub(self.base_match_id) as usize;
-        for idx in start_idx..self.matches.len() {
-            let m = self.matches[idx];
+        for &m in self.matches.iter().skip(start_idx) {
             if m.kind == MagicKind::Eos {
                 return Some((m.bit_offset + 80).div_ceil(8));
             }
